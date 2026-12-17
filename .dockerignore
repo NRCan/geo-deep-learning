@@ -17,14 +17,20 @@ build/
 data/
 datasets/
 checkpoints/
+uv.lock
 *.pth
 *.ckpt
 *.h5
 *.pb
 *.onnx
+*.crt
 logs/
 outputs/
 wandb/
+
+# Local configuration
+.env
+.env.*
 
 # Git
 .git/

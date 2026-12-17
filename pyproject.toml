@@ -35,6 +35,7 @@ dependencies = [
   "numpy>=2.3.0,<2.4.0",
   "pandas>=2.3.0,<2.4.0",
   "matplotlib>=3.10.0,<3.11.0",
+  "tensorboard>=2.15.0,<3.0.0",
   "mlflow>=3.4.0,<3.5.0",
   "colorlog>=6.9.0,<7.0.0",
   "PyYAML>=6.0.0,<7.0.0",

@@ -1,0 +1,188 @@
+seed_everything: true
+
+
+trainer:
+#  detect_anomaly: true
+  accelerator: "gpu"
+  devices: -1
+  strategy: auto
+
+  gradient_clip_val: 1.0
+  precision: "bf16-mixed"  # bf16: no GradScaler needed, no overflow (same exponent as fp32)
+  sync_batchnorm: true
+  gradient_clip_algorithm: "norm"
+  logger:
+    class_path: lightning.pytorch.loggers.TensorBoardLogger
+    init_args:
+      save_dir: &log_dir ./lightning_logs
+      name: &run_name 2026_8_A_2023_2025_mask_water_rel_orbs_changeformer7_focal-lovasz_fire_id_cosw_all_attention
+
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.EarlyStopping
+      init_args:
+        monitor: "val_loss"
+        mode: "min"
+        verbose: True
+        patience: 50
+        min_delta: 1e-3
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: &checkpoint_dir ./model_checkpoints
+        monitor: "val_loss"
+        mode: "min"
+        save_top_k: 5
+        filename: "${trainer.logger.init_args.name}-{epoch:02d}-{val_loss:.3f}"
+    - class_path: tools.callbacks.segmentation_visualization.VisualizationCallback
+      init_args:
+        max_samples: 50
+    - class_path: lightning.pytorch.callbacks.LearningRateMonitor
+      init_args:
+        logging_interval: "epoch"
+
+    - class_path: lightning.pytorch.callbacks.StochasticWeightAveraging
+      init_args:
+        swa_lrs: 5e-5         # must be ≤ base lr (1e-4) for AdamW; 1e-3 was 10× too high
+        annealing_epochs: 10
+        swa_epoch_start: 0.75
+    - class_path: lightning.pytorch.callbacks.GradientAccumulationScheduler
+      init_args:
+        scheduling:
+          0: 4      # epochs 0-19:   8×8 = 64 effective batch size (smooth start)
+
+  max_epochs: 240
+  check_val_every_n_epoch: 1
+
+model:
+  class_path: tasks_with_models.change_detection_changeformer.ChangeDetectionChangeFormer
+  init_args:
+    change_detection_model: "changeformer_7"
+    image_size: [256,256]
+    # set to the number of band_names in the datamodule + 1 for BITMASK_CROPPED (always loaded)
+    # With separate_metadata=true, COMMON_MASK / SAT_PASS / BEAM are NOT
+    # counted as image channels — they use FiLM conditioning instead.
+    max_samples: 50
+    num_classes: 1  # binary change detection
+    burned_class_weight: 5.0  # >1 penalizes false negatives on class burn (1)
+    deep_supervision: true  # use all ChangeFormer decoder heads for loss
+    # deep_supervision_weights: [0.1, 0.1, 0.15, 0.2, 1.0]  # per-head weights (c4→c1→final)
+    speckle_noise_std: 0.15  # SAR-specific multiplicative speckle augmentation
+    # --- Conditioning & regularization modules ---
+    use_metadata_film: true       # encode SAT_PASS/BEAM via FiLM instead of constant bands
+    film_embed_dim: 32            # embedding dimension for FiLM conditionerl
+
+    use_cbam: true                # Channel + Spatial Attention (après FiLM)
+    cbam_reduction: 4             # ratio de réduction (4 = par défaut)
+
+    use_channel_dropout: true     # Drop aléatoire de bandes SAR (train only)
+    channel_dropout_prob: 0.1     # prob de drop par canal (0.1 = conservateur)
+
+    use_dfa: true                 # Difference Feature Attention (decoder)
+    dfa_gate_hidden: 16           # taille du MLP de gating
+
+    use_signed_difference: true       # ajoute (x1 - x2) signé en canaux d'entrée (direction du changement)
+    signed_difference_channels: null  # null = ajoute toutes les bandes ; ex. 3 = projection 1x1 apprise
+    signed_difference_normalize: false # true = borne les canaux signés à [-1, 1] via tanh
+
+
+    main_loss:
+      #class_path: segmentation_models_pytorch.losses.SoftBCEWithLogitsLoss
+      class_path: segmentation_models_pytorch.losses.FocalLoss
+      init_args:
+        mode: "binary"
+        gamma: 1.5
+        ignore_index: 255
+        # alpha removed: ineffective in 2-channel one-hot mode (symmetric weighting)
+        # smooth_factor: 0.05
+    secondary_loss:
+      #class_path: segmentation_models_pytorch.losses.FocalLoss
+      class_path: segmentation_models_pytorch.losses.LovaszLoss
+      init_args:
+        mode: "binary"
+        ignore_index: 255
+        #smooth: 0.05
+        #gamma: 2.0
+        #normalized: 1
+        #alpha: 0.25
+    loss_ratio:
+      - 0.6  # weight for the main_loss
+      - 0.4  # weight for the secondary_loss
+    optimizer:
+      class_path: torch.optim.AdamW
+      init_args:
+        lr: 1e-4
+        weight_decay: 0.01
+        betas:
+        - 0.9
+        - 0.999
+    scheduler:
+      class_path: torch.optim.lr_scheduler.CosineAnnealingLR
+      init_args:
+        T_max: 240
+        eta_min: 1e-6
+
+    scheduler_config:
+      interval: "epoch"   # epoch-based: unaffected by GradientAccumulationScheduler changes
+      frequency: 1
+
+    class_labels: [ "unburn", "burn" ]
+    class_colors: [ "#000000", "#FF0000" ]
+    weights_from_checkpoint_path: /app/model_checkpoints/2026_8_A_2023_2025_mask_water_rel_orbs_changeformer7_focal-lovasz_fire_id_cosw_all_attention-epoch=49-val_loss=0.248.ckpt
+
+data:
+  class_path: datamodules.rcm_change_detection_datamodule.RcmChangeDetectionDataModule
+  init_args:
+    batch_size: 8
+    num_workers: 10
+    #data_type_max: 1
+    separate_metadata: true  # SAT_PASS/BEAM as scalars, not image bands
+    patch_size:
+    - 256
+    - 256
+    split_on_columns: db_nbac_fire_id
+    csv_root_folder: &data_root /mnt/geospatial/projet_RCM_scanfire/
+    patches_root_folder: /mnt/geospatial/projet_RCM_scanfire/grided_folder
+    #csv_file_name: pre_post_datasets_all_2023_2025.csv
+    csv_file_name: tbl_input_pre_post_data.csv
+    #csv_file_name:  pre_post_datasets_all.csv
+    #csv_file_name: pre_post_datasets.csv
+    split_ratios: [0.8 ,0.1, 0.1]
+
+    # --- Tiling (for high-resolution data, e.g. 20m → 1000×1000 pixels) ---
+    # Uncomment to split large images into overlapping patches.
+    # Images smaller than tile_size are returned as-is (backward compatible).
+    # tile_size: [512, 512]       # crop size per tile; null = no tiling
+    # tile_stride: [256, 256]     # stride < tile_size → overlap; null = same as tile_size
+
+    #band_names: [ 'LOCALINCANGLE', 'RL','RR' ] # RCM INPUT (non-polarimetric intensity)
+    # MCHI + LIA = S0, Pdn, Psn Pvn + LIA
+    #band_names: [ 'LOCALINCANGLE', 'PSN','PVN', 'S0' ] # MCHI-DECOMP - PDN ==> 4 bands
+    # band_names: ['LOCALINCANGLE', 'PDN','PSN','PVN', 'S0', 'RR','RL'] # MCHI-DECOMP ==> 5 bands
+    #band_names: ['LOCALINCANGLE','S0','SP1','SP2', 'SP3']   # STOKES VECTOR
+    # band_names: ['LOCALINCANGLE', 'PDN','PSN','PVN' ]
+    band_names: [ 'LOCALINCANGLE', 'PDN','PSN','PVN', 'S0' , 'NDSV','RFDI', 'RR','RL']
+    # band_names: [ 'LOCALINCANGLE','M', 'S0','SP1','SP2', 'RL','RR'  ]
+    # RCM bands AVAILABLE
+    # -------------------
+    #    BITMASK_CROPPED
+    #    LOCALINCANGLE
+    #    M
+    #    NDSV     # strongly correlated with PVN
+    #    PDN
+    #    PSN
+    #    PVN
+    #    RFDI     #
+    #    RL
+    #    RR
+    #    S0
+    #    SP1
+    #    SP2
+    #    SP3
+
+    beams: # AVAILABLE: ['A','B','C','D']
+    - 'A'
+    #- 'B'
+    #- 'C'
+    satellite_pass:   # AVAILABLE: ['Ascending','Descending']
+    dataset_years:
+    - 2025
+    - 2023

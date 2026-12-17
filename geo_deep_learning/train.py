@@ -5,7 +5,7 @@ from typing import Any
 
 from lightning.pytorch import Trainer, seed_everything
 from lightning.pytorch.cli import ArgsType, LightningCLI
-from lightning.pytorch.loggers import MLFlowLogger
+from lightning.pytorch.loggers import MLFlowLogger, TensorBoardLogger
 
 from geo_deep_learning.config import logging_config  # noqa: F401
 from geo_deep_learning.tools.mlflow_logger import LoggerSaveConfigCallback
@@ -35,12 +35,26 @@ class GeoDeepLearningCLI(LightningCLI):
                 logger.warning("No test dataloader found.")
                 return
             best_model_path = self.trainer.checkpoint_callback.best_model_path
-            test_logger = TestMLFlowLogger(
-                experiment_name=self.trainer.logger._experiment_name,  # noqa: SLF001
-                run_name=self.trainer.logger._run_name,  # noqa: SLF001
-                run_id=self.trainer.logger.run_id,
-                save_dir=self.trainer.logger.save_dir,
-            )
+            if isinstance(self.trainer.logger, MLFlowLogger):
+                test_logger = TestMLFlowLogger(
+                    experiment_name=self.trainer.logger._experiment_name,  # noqa: SLF001
+                    run_name=self.trainer.logger._run_name,  # noqa: SLF001
+                    run_id=self.trainer.logger.run_id,
+                    save_dir=self.trainer.logger.save_dir,
+                )
+            elif isinstance(self.trainer.logger, TensorBoardLogger):
+                test_logger = TensorBoardLogger(
+                    save_dir=self.trainer.logger.save_dir,
+                    name=self.trainer.logger.name,
+                    version=self.trainer.logger.version,
+                    prefix="test_",
+                )
+            else:
+                msg = (
+                    "Unsupported logger type for testing: "
+                    f"{type(self.trainer.logger).__name__}"
+                )
+                raise TypeError(msg)
 
             test_trainer = Trainer(
                 devices=1,

@@ -1,0 +1,160 @@
+seed_everything: true
+
+trainer:
+#  detect_anomaly: true
+  accelerator: "gpu"
+  devices: -1
+  strategy: auto
+
+  gradient_clip_val: 1.0
+  precision: "bf16-mixed"
+  sync_batchnorm: false
+  gradient_clip_algorithm: "norm"
+  logger:
+    class_path: lightning.pytorch.loggers.TensorBoardLogger
+    init_args:
+      save_dir: ./lightning_logs
+      name: 2026/changestar2/cs2base_AB_y23-25_water_film8-cbam_focal-lovasz_cosine-swa
+
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.EarlyStopping
+      init_args:
+        monitor: "val_loss"
+        mode: "min"
+        verbose: True
+        patience: 30
+        min_delta: 1e-3
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: ./models_checkpoints/2026/changestar2
+        monitor: "val_loss"
+        mode: "min"
+        save_top_k: 5
+        filename: "cs2base_AB_y23-25_cosine-swa-{epoch:02d}-{val_loss:.3f}"
+    - class_path: tools.callbacks.segmentation_visualization.VisualizationCallback
+      init_args:
+        max_samples: 50
+    - class_path: lightning.pytorch.callbacks.LearningRateMonitor
+      init_args:
+        logging_interval: "epoch"
+    # ═══════════════════════════════════════════════════════════════════
+    # SWA (Stochastic Weight Averaging) — activé !
+    # ───────────────────────────────────────────────────────────────────
+    # SWA moyenne les poids sur les derniers 20% de l'entraînement.
+    # Cela produit des solutions dans des régions "plates" de la loss
+    # landscape → meilleure généralisation, moins de sur-entraînement.
+    # Ref: Izmailov et al., "Averaging Weights Leads to Wider Optima"
+    # ═══════════════════════════════════════════════════════════════════
+    - class_path: lightning.pytorch.callbacks.StochasticWeightAveraging
+      init_args:
+        swa_lrs: 5e-5           # LR constant durant SWA (bas pour stabilité)
+        annealing_epochs: 10    # transition douce vers le LR SWA
+        swa_epoch_start: 0.75   # commence SWA à 75% du training (epoch ~180)
+        annealing_strategy: cos
+
+  accumulate_grad_batches: 4
+  max_epochs: 240
+  check_val_every_n_epoch: 1
+
+model:
+  class_path: tasks_with_models.change_detection_changeformer.ChangeDetectionChangeFormer
+  init_args:
+    change_detection_model: "changestar2"
+    image_size: [256,256]
+    max_samples: 10
+    num_classes: 1
+    deep_supervision: true
+    speckle_noise_std: 0.15
+    use_metadata_film: true
+    film_embed_dim: 8
+
+    use_cbam: true
+    cbam_reduction: 4
+
+    use_channel_dropout: true
+    channel_dropout_prob: 0.3
+
+    use_dfa: false
+    dfa_gate_hidden: 16
+
+    use_signed_difference: true       # ajoute (x1 - x2) signé en canaux d'entrée (direction du changement)
+    signed_difference_channels: null  # null = ajoute toutes les bandes ; ex. 3 = projection 1x1 apprise
+    signed_difference_normalize: true # borne les canaux signés à [-1, 1] via tanh
+
+    burned_class_weight: 3.0
+    main_loss:
+      class_path: segmentation_models_pytorch.losses.FocalLoss
+      init_args:
+        mode: "binary"
+        gamma: 1.5
+        ignore_index: 255
+    secondary_loss:
+      class_path: segmentation_models_pytorch.losses.LovaszLoss
+      init_args:
+        mode: "binary"
+        ignore_index: 255
+    loss_ratio:
+      - 0.6
+      - 0.4
+    optimizer:
+      class_path: torch.optim.AdamW
+      init_args:
+        lr: 3e-4              # LR réduit (était 9e-4 via OneCycleLR peak)
+        weight_decay: 0.05    # augmenté pour régularisation
+        betas:
+        - 0.9
+        - 0.999
+    # ═══════════════════════════════════════════════════════════════════
+    # OPTION B: CosineAnnealingLR + SWA
+    # ───────────────────────────────────────────────────────────────────
+    # Stratégie en 2 phases :
+    #   Phase 1 (epochs 0→180): CosineAnnealing classique, décroissance
+    #     douce de lr=3e-4 → eta_min=1e-6
+    #   Phase 2 (epochs 180→240): SWA prend le relais, moyenne les poids
+    #     à LR constant 5e-5
+    #
+    # Pourquoi ça combat le sur-entraînement :
+    #   - LR max plus conservateur (3e-4 vs 9e-4)
+    #   - Cosine decay régulier (pas le profil "rocket" de OneCycleLR)
+    #   - SWA moyenne les poids → convergence vers des minima plats
+    #   - weight_decay augmenté (0.05) pour régularisation L2 plus forte
+    # ═══════════════════════════════════════════════════════════════════
+    scheduler:
+      class_path: torch.optim.lr_scheduler.CosineAnnealingLR
+      init_args:
+        T_max: 180            # descend sur 180 epochs (SWA prend le relais après)
+        eta_min: 1e-6         # LR plancher
+    scheduler_config:
+      interval: "epoch"
+      frequency: 1
+
+    class_labels: [ "unburn", "burn" ]
+    class_colors: [ "#000000", "#FF0000" ]
+
+data:
+  class_path: datamodules.rcm_change_detection_datamodule.RcmChangeDetectionDataModule
+  init_args:
+    batch_size: 8
+    num_workers: 10
+    separate_metadata: true
+    patch_size:
+    - 256
+    - 256
+    train_overlap_buffer: 50
+    tile_size: [ 256, 256 ]
+    tile_stride: [ 192, 192 ]
+    split_on_columns: db_nbac_fire_id
+    csv_root_folder: /mnt/geospatial/projet_RCM_scanfire/
+    patches_root_folder: /mnt/geospatial/projet_RCM_scanfire/grided_folder
+    csv_file_name: tbl_input_pre_post_data.csv
+    split_ratios: [0.8 ,0.1, 0.1]
+
+    band_names: [ 'LOCALINCANGLE', 'PDN','PSN','PVN', 'S0' , 'NDSV','RFDI', 'RR','RL']
+
+    beams:
+    - 'A'
+    - 'B'
+    satellite_pass:
+    dataset_years:
+    - 2025
+    - 2023

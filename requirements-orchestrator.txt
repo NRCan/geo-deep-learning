@@ -1,0 +1,7 @@
+SQLAlchemy
+GeoAlchemy2
+sqlmodel
+psycopg2-binary
+shapely
+nrcan-etl-toolbox
+python-dotenv

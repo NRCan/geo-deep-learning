@@ -147,6 +147,13 @@ trainer:
 - Multi-scale feature extraction with UperNet decoder.
 - Support for wavelength-specific processing.
 
+### ChangeFormer (RCM change detection)
+- Siamese ChangeFormer V5/V6/V7 backbones with optional FiLM, CBAM, channel dropout, and signed-difference conditioning.
+- RCM training and prediction configurations are in `configs/rcm_change_detection_changeformer_*.yaml`.
+- The multi-model prediction benchmark and its validation tools are documented in [`configs/benchmark/README.md`](configs/benchmark/README.md).
+
+### RCM training and benchmark
+Copy `.env.example` to `.env` and set `RCM_DATA_DIR`. Build the GPU training image with `docker compose build geo-deep-learning`, then run `make train`. The benchmark orchestrator additionally requires `DATABASE_URL` and the separate ScanFire modules path (`SCANFIRE_MODULES_DIR`).
 
 ## Data Pipeline
 
@@ -158,6 +165,7 @@ trainer:
 - **WebDataset**: Sharded tar files with metadata.
 - **CSV**: Traditional CSV with file paths and labels.
 - **Multi-sensor**: YAML configuration for sensor-specific settings.
+- **RCM change detection**: paired pre/post SAR rasters with tiled training and georeferenced prediction outputs.
 
 ## Training Features
 - **Large-scale training**: Distributed training strategies enabled with pytorch lightning.
@@ -347,6 +355,14 @@ trainer:
 - Extraction de caractéristiques multi-échelles avec décodeur UperNet.
 - Prise en charge du traitement spécifique aux longueurs d’onde.
 
+### ChangeFormer (détection de changements RCM)
+- Modèles siamois ChangeFormer V5/V6/V7 avec conditionnement optionnel FiLM, CBAM, abandon de canaux et différence signée.
+- Les configurations d’entraînement et de prédiction RCM se trouvent dans `configs/rcm_change_detection_changeformer_*.yaml`.
+- Le benchmark multi-modèles et ses outils de validation sont documentés dans [`configs/benchmark/README.md`](configs/benchmark/README.md).
+
+### Entraînement et benchmark RCM
+Copiez `.env.example` vers `.env` et définissez `RCM_DATA_DIR`. Construisez l’image GPU avec `docker compose build geo-deep-learning`, puis lancez `make train`. L’orchestrateur de benchmark requiert aussi `DATABASE_URL` et le chemin vers les modules ScanFire séparés (`SCANFIRE_MODULES_DIR`).
+
 ## Pipeline de données
 
 ### DataModule multisource
@@ -357,6 +373,7 @@ trainer:
 - **WebDataset** : fichiers TAR segmentés accompagnés de métadonnées.
 - **CSV** : format CSV traditionnel contenant les chemins d’accès aux fichiers et les étiquettes.
 - **Multisource** : configuration YAML pour les paramètres propres à chaque capteur.
+- **Détection de changements RCM** : paires d’images SAR pré/post, entraînement par tuiles et prédictions géoréférencées.
 
 ## Fonctionnalités d’entraînement
 - **Entraînement à grande échelle** : stratégies d’entraînement distribué avec PyTorch Lightning.

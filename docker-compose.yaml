@@ -1,0 +1,64 @@
+x-gpu-defaults: &gpu-defaults
+  environment: &gpu-env
+    NVIDIA_VISIBLE_DEVICES: all
+    PYTORCH_ALLOC_CONF: expandable_segments:True
+  deploy: &gpu-deploy
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+  shm_size: &gpu-shm-size 32gb
+
+services:
+  geo-deep-learning:
+    build:
+      context: .
+      dockerfile: Dockerfile.changeformer
+    user: "${HOST_UID:-999}:${HOST_GID:-999}"
+    environment:
+      <<: *gpu-env
+      CLI_COMMAND: ${CLI_COMMAND:-fit}
+    volumes:
+      - "${RCM_DATA_DIR:-/mnt/geospatial/projet_RCM_scanfire}:/mnt/geospatial/projet_RCM_scanfire:rw"
+      - "${TRAIN_CONFIG:-./configs/rcm_change_detection_changeformer_all9bands.yaml}:/app/configs/model_conf.yaml:ro"
+      - ./models_checkpoints:/app/models_checkpoints:rw
+      - ./lightning_logs:/app/lightning_logs:rw
+    entrypoint:
+      - sh
+      - -c
+      - exec python /app/geo_deep_learning/train.py "$${CLI_COMMAND:-fit}" --config /app/configs/model_conf.yaml
+    deploy: *gpu-deploy
+    shm_size: *gpu-shm-size
+
+  model_benchmark_orchestrator:
+    build:
+      context: .
+      dockerfile: orchestrator.Dockerfile
+    profiles: [benchmark]
+    restart: "no"
+    user: "${HOST_UID:-999}:${HOST_GID:-999}"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *gpu-env
+      LOGGER_LEVEL: ${LOGGER_LEVEL:-INFO}
+      BENCHMARK_MODELS_FILE: /app/configs/benchmark/models.yaml
+      BENCHMARK_CSV_DIR: ${BENCHMARK_CSV_DIR:-/mnt/geospatial/projet_RCM_scanfire/benchmark_outputs/_csv}
+      BENCHMARK_OUTPUT_DIR: ${BENCHMARK_OUTPUT_DIR:-}
+      BENCHMARK_ARGS: ${BENCHMARK_ARGS:-}
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./scripts:/app/scripts:ro
+      - ./models_checkpoints:/app/models_checkpoints:ro
+      - "${SCANFIRE_MODULES_DIR:-../scanfire/scanfire_modules}:/app/scanfire_modules:ro"
+      - "${RCM_DATA_DIR:-/mnt/geospatial/projet_RCM_scanfire}:/mnt/geospatial/projet_RCM_scanfire:rw"
+    entrypoint:
+      - sh
+      - -c
+      - exec python /app/scanfire_modules/pipeline/orchestrator/model_benchmark_orchestrator.py $${BENCHMARK_ARGS:-} "$$@"
+      - model_benchmark_orchestrator
+    deploy: *gpu-deploy
+    shm_size: *gpu-shm-size
