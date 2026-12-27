@@ -48,14 +48,12 @@ class GeoDeepLearningCLI(LightningCLI):
                 strategy="auto",
                 logger=test_logger,
             )
-            best_model = self.model.__class__.load_from_checkpoint(
-                best_model_path,
-                weights_from_checkpoint_path=None,
-                strict=True,
-            )
+            # configure_model() can rebuild the network during test setup.
+            # Let Lightning restore the best weights after that hook runs.
             test_trainer.test(
-                model=best_model,
+                model=self.model,
                 dataloaders=test_dataloader,
+                ckpt_path=best_model_path,
             )
             self.trainer.logger.log_hyperparams({"best_model_path": best_model_path})
             logger.info("Test metrics logged successfully to all loggers.")
